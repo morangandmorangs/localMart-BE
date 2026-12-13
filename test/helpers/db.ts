@@ -52,6 +52,8 @@ export const makeMerchant = async ({
 }: { name?: string; profileStatus?: string; businessTypes?: string[] } = {}) => {
   const merchant = await Merchant.create({
     name,
+    // The tests mean this as the shop's public name; the owner's own name is never shown publicly.
+    shopName: name,
     email: `shop-${unique()}@test.local`,
     profileStatus,
     businessTypes,

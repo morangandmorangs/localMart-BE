@@ -7,14 +7,18 @@ import Counter from "./Counter";
 import Customer from "./Customer";
 import DeviceToken from "./DeviceToken";
 import Driver from "./Driver";
+import FavouriteShop from "./FavouriteShop";
 import Farmer from "./Farmer";
 import FarmerCrop from "./FarmerCrop";
 import Listing from "./Listing";
 import Merchant from "./Merchant";
+import Notification from "./Notification";
 import Order from "./Order";
 import Payment from "./Payment";
 import Product from "./Product";
+import Refund from "./Refund";
 import Restaurant from "./Restaurant";
+import WalletEntry from "./WalletEntry";
 
 /**
  * Every collection the API stores, one file per model (as in honda_site/server3):
@@ -38,6 +42,7 @@ export const MODELS = [
   Admin,
   Customer,
   Address,
+  FavouriteShop,
   Merchant,
   Driver,
   Farmer,
@@ -52,4 +57,7 @@ export const MODELS = [
   Cart,
   CartItem,
   Payment,
+  Refund,
+  Notification,
+  WalletEntry,
 ] as const;

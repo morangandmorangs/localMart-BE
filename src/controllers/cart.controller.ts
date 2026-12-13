@@ -10,6 +10,7 @@ import {
   addCartItemSchema,
   cartItemParams,
   checkoutSchema,
+  syncCartSchema,
   updateCartItemSchema,
 } from "../validators/cart.validator";
 import { idempotencyHeaders } from "../validators/common.validator";
@@ -24,6 +25,19 @@ import { idempotencyHeaders } from "../validators/common.validator";
  */
 export const getCart = asyncHandler(async (req: AuthedRequest, res: Response) => {
   res.status(200).json({ success: true, data: await cart.getCart(authOf(req).id) });
+});
+
+/**
+ * @desc    Replace the whole cart with these lines, all or nothing
+ * @route   PUT /api/cart
+ * @access  Customer
+ * @body    { items: [{ productId, variantId?, sellerId?, addressId?, quantity? }] }
+ *
+ * Every line is checked before anything is written; one bad line changes nothing.
+ */
+export const syncCart = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const { body } = parseRequest(req, { body: syncCartSchema });
+  res.status(200).json({ success: true, message: "Cart updated", data: await cart.syncCart(authOf(req).id, body) });
 });
 
 /**

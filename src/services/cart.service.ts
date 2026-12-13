@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 
 import Cart from "../models/Cart";
 import CartItem, { type ICartItem } from "../models/CartItem";
-import { Db, Doc, toRow } from "../models/db";
+import { Db, Doc, toRow, transaction } from "../models/db";
 import Product, { type IProduct, type ProductVariant } from "../models/Product";
 import { MAX_CART_LINES, MAX_LINE_QUANTITY } from "../types/cart.types";
+import Merchant from "../models/Merchant";
 import ErrorResponse from "../utils/errorResponse";
+import { fromGeoPoint, haversineMeters } from "../utils/geo";
 import { toPaise, toRupees } from "../utils/money";
-import type { AddCartItemInput } from "../validators/cart.validator";
+import type { AddCartItemInput, SyncCartInput } from "../validators/cart.validator";
 import {
   Offer,
   Seller,
@@ -17,6 +19,7 @@ import {
   termsFor,
 } from "./offer.service";
 import { findHeldItems } from "./order.service";
+import { customerDoor, favouriteShopIds } from "./shop.directory.service";
 import { ProductWithVariants, findActiveProduct, withOffers } from "./product.service";
 
 // ---- Queries ----
@@ -334,14 +337,17 @@ const assertInStock = (name: string, quantity: number, inStock: number): void =>
 /**
  * Who the shopper buys from. A named seller must sell the product; null is
  * Local Mart. With none named, it is the only seller that has this size in
- * stock; when several do, the shopper is asked to pick, with the choices.
+ * stock. When several do, the order goes to the shopper's favourite shop if it
+ * is one of them, else to the nearest open shop to their door; only when
+ * neither can be told (no favourite, no pinned address) is the shopper asked.
  */
-const chooseOffer = (
+const chooseOffer = async (
   product: ProductWithVariants,
   variantId: string,
   sellerId: string | null | undefined,
   heldFor: (offer: Offer) => number,
-): Offer => {
+  prefer: (stocked: Offer[]) => Promise<Offer | undefined>,
+): Promise<Offer> => {
   if (sellerId === null) return localMartOffer(product);
   if (sellerId !== undefined) {
     const offer = findOffer(product, sellerId);
@@ -354,12 +360,51 @@ const chooseOffer = (
   );
   if (stocked.length === 0) throw ErrorResponse.outOfStock(`${product.name} is sold out`);
   if (stocked.length > 1) {
+    const preferred = await prefer(stocked);
+    if (preferred) return preferred;
     throw ErrorResponse.validation(
       `Pick a shop for ${product.name}: ${stocked.map((o) => o.seller.name).join(", ")}`,
       stocked.map((o) => ({ sellerId: o.seller.id, name: o.seller.name })),
     );
   }
   return stocked[0];
+};
+
+/**
+ * The shop an order should go to among those that have the item: a favourite
+ * first, else the nearest to the shopper's door. Shops not taking orders are
+ * skipped while any open one remains; Local Mart's own stock has no position,
+ * so it only wins as a favourite-less, door-less last resort (never here).
+ */
+const preferredOffer = async (
+  customerId: string,
+  addressId: string | undefined,
+  stocked: Offer[],
+): Promise<Offer | undefined> => {
+  const open = stocked.filter((o) => o.seller.isOpen);
+  const candidates = open.length > 0 ? open : stocked;
+
+  const favourites = new Set(await favouriteShopIds(customerId));
+  const favourite = candidates.find((o) => o.seller.id && favourites.has(o.seller.id));
+  if (favourite) return favourite;
+
+  const door = await customerDoor(customerId, addressId);
+  if (!door) return undefined;
+  const shops = await Merchant.find(
+    {
+      _id: { $in: candidates.flatMap((o) => (o.seller.id ? [o.seller.id] : [])) },
+      // Stricter deployments route only to locations a photo or an administrator vouched for.
+      ...(process.env.ROUTING_REQUIRES_VERIFIED_LOCATION === "true" ? { locationVerified: true } : {}),
+    },
+    { location: 1 },
+  ).lean<{ _id: string; location: { type: "Point"; coordinates: [number, number] } | null }[]>();
+  const away = new Map(
+    shops.flatMap((s) => (s.location ? [[s._id, haversineMeters(door, fromGeoPoint(s.location))] as const] : [])),
+  );
+  const nearest = candidates
+    .flatMap((o) => (o.seller.id && away.has(o.seller.id) ? [{ offer: o, away: away.get(o.seller.id)! }] : []))
+    .sort((a, b) => a.away - b.away)[0];
+  return nearest?.offer;
 };
 
 /** Adds to the cart, or to the line already there for that product, size and seller. */
@@ -382,7 +427,9 @@ export const addItem = async (
     ownHolds(customerId),
   ]);
   const heldFor = (o: Offer) => held.get(holdKey(product.productId, variantId, o.sellerKey)) ?? 0;
-  const offer = chooseOffer(product, variantId, input.sellerId, heldFor);
+  const offer = await chooseOffer(product, variantId, input.sellerId, heldFor, (stocked) =>
+    preferredOffer(customerId, input.addressId, stocked),
+  );
 
   const terms = termsFor(offer, variantId);
   if (!terms) {
@@ -409,6 +456,61 @@ export const addItem = async (
   assertInStock(product.name, quantity, terms.stockCount + heldFor(offer));
 
   await addToLine(key, input.quantity);
+
+  return getCart(customerId);
+};
+
+/**
+ * Replaces the whole cart with `items`, all or nothing.
+ *
+ * Every line is checked first (product, size, seller, quantity, stock), against the shopper's own holds, with
+ * duplicate lines added together. Only if all of them pass is the cart rewritten, in one transaction: delete
+ * the old lines and insert the new in a single step, so a failure or a concurrent sync can never leave a
+ * partial or mixed cart. Returns the complete cart.
+ */
+export const syncCart = async (customerId: string, input: SyncCartInput): Promise<CartDto> => {
+  const [cart, held] = await Promise.all([ensureCart(customerId), ownHolds(customerId)]);
+
+  const lines = new Map<string, { productRef: string; variantId: string; sellerId: string; quantity: number; name: string; stock: number }>();
+  for (const item of input.items) {
+    const product = await findActiveProduct(item.productId);
+    if (!product) throw ErrorResponse.notFound(`Product ${item.productId} not found`);
+    const unsellable = unsellableReason(product);
+    if (unsellable) throw ErrorResponse.forbidden(`${product.name}: ${unsellable}`);
+    const variantId = item.variantId ?? "";
+    const { problem } = findVariant(product, variantId);
+    if (problem) throw ErrorResponse.validation(problem);
+
+    const heldFor = (o: Offer) => held.get(holdKey(product.productId, variantId, o.sellerKey)) ?? 0;
+    const offer = await chooseOffer(product, variantId, item.sellerId, heldFor, (stocked) =>
+      preferredOffer(customerId, item.addressId, stocked),
+    );
+    const terms = termsFor(offer, variantId);
+    if (!terms) {
+      throw ErrorResponse.validation(
+        variantId ? `${offer.seller.name} doesn't sell that size of ${product.name}` : `${product.name} is not for sale yet`,
+      );
+    }
+    if (!offer.seller.isOpen) throw ErrorResponse.invalidState(`${offer.seller.name} is not taking orders right now`);
+
+    const key = `${product.id}|${variantId}|${offer.sellerKey}`;
+    const quantity = (lines.get(key)?.quantity ?? 0) + item.quantity;
+    if (quantity > MAX_LINE_QUANTITY) throw ErrorResponse.validation(`You can buy up to ${MAX_LINE_QUANTITY} of one item`);
+    lines.set(key, { productRef: product.id, variantId, sellerId: offer.sellerKey, quantity, name: product.name, stock: terms.stockCount + heldFor(offer) });
+  }
+  if (lines.size > MAX_CART_LINES) throw ErrorResponse.validation(`A cart holds up to ${MAX_CART_LINES} different items`);
+  for (const line of lines.values()) assertInStock(line.name, line.quantity, line.stock);
+
+  // Everything passed: swap the lines in one transaction.
+  await transaction(async (tx) => {
+    await CartItem.deleteMany({ cartId: cart.id }, { session: tx });
+    if (lines.size > 0) {
+      await CartItem.insertMany(
+        [...lines.values()].map((l) => ({ _id: randomUUID(), cartId: cart.id, productRef: l.productRef, variantId: l.variantId, sellerId: l.sellerId, quantity: l.quantity })),
+        { session: tx, ordered: true },
+      );
+    }
+  });
 
   return getCart(customerId);
 };

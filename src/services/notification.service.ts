@@ -3,18 +3,25 @@ import { randomUUID } from "node:crypto";
 import { getFirebaseMessaging } from "../config/firebaseAdmin";
 import Admin from "../models/Admin";
 import DeviceToken from "../models/DeviceToken";
+import Customer from "../models/Customer";
+import Driver from "../models/Driver";
 import Merchant from "../models/Merchant";
 import logger from "../utils/logger";
 import type { OrderWithItems } from "./order.service";
 
 const MAX_TOKENS_PER_USER = 10;
-const STALE_TOKEN_CODE = "messaging/registration-token-not-registered";
+/** FCM answers these for a token that will never work again; it is dropped. */
+const DEAD_TOKEN_CODES = new Set([
+  "messaging/registration-token-not-registered",
+  "messaging/invalid-registration-token",
+]);
 
-/** Who a device token belongs to: an admin or a merchant, never both. */
-export type TokenOwner = { kind: "admin" | "merchant"; id: string };
+/** Who a device token belongs to: an admin, a merchant or a driver, never two. */
+export type TokenOwner = { kind: "admin" | "merchant" | "driver" | "customer"; id: string };
 
-const ownerColumn = (owner: TokenOwner) =>
-  owner.kind === "admin" ? "adminId" : "merchantId";
+const OWNER_COLUMNS = { admin: "adminId", merchant: "merchantId", driver: "driverId", customer: "customerId" } as const;
+
+const ownerColumn = (owner: TokenOwner) => OWNER_COLUMNS[owner.kind];
 
 /** What a push says. FCM data values must be strings. */
 export interface PushMessage {
@@ -23,23 +30,34 @@ export interface PushMessage {
   data: Record<string, string>;
 }
 
-/** Who a push goes to: every active admin, and/or these merchants while active. */
+/** Who a push goes to: every active admin, and/or these merchants and drivers while active. */
 interface Recipients {
   admins?: boolean;
   merchantIds?: string[];
+  driverIds?: string[];
+  customerIds?: string[];
 }
 
 /** The device tokens of the recipients whose accounts are still active. */
-const tokensOf = async ({ admins = false, merchantIds = [] }: Recipients): Promise<string[]> => {
-  const [adminIds, activeMerchantIds] = await Promise.all([
+const tokensOf = async ({
+  admins = false,
+  merchantIds = [],
+  driverIds = [],
+  customerIds = [],
+}: Recipients): Promise<string[]> => {
+  const [adminIds, activeMerchantIds, activeDriverIds, activeCustomerIds] = await Promise.all([
     admins ? Admin.distinct("_id", { isActive: true }) : [],
     merchantIds.length > 0
       ? Merchant.distinct("_id", { _id: { $in: merchantIds }, isActive: true })
       : [],
+    driverIds.length > 0 ? Driver.distinct("_id", { _id: { $in: driverIds }, isActive: true }) : [],
+    customerIds.length > 0 ? Customer.distinct("_id", { _id: { $in: customerIds }, isActive: true }) : [],
   ]);
   const owners = [
     ...(adminIds.length > 0 ? [{ adminId: { $in: adminIds } }] : []),
     ...(activeMerchantIds.length > 0 ? [{ merchantId: { $in: activeMerchantIds } }] : []),
+    ...(activeDriverIds.length > 0 ? [{ driverId: { $in: activeDriverIds } }] : []),
+    ...(activeCustomerIds.length > 0 ? [{ customerId: { $in: activeCustomerIds } }] : []),
   ];
   return owners.length > 0 ? DeviceToken.distinct("token", { $or: owners }) : [];
 };
@@ -62,10 +80,12 @@ const pushToDevices = async (
       tokens,
       notification: { title: message.title, body: message.body },
       data: message.data,
+      // The Merchant and Driver apps make an "orders" channel (loud, shown over other apps); high priority wakes a sleeping phone.
+      android: { priority: "high", notification: { channelId: "orders", sound: "default" } },
     });
 
     const stale = tokens.filter(
-      (_, i) => result.responses[i].error?.code === STALE_TOKEN_CODE,
+      (_, i) => DEAD_TOKEN_CODES.has(result.responses[i].error?.code ?? ""),
     );
     if (stale.length > 0) {
       await DeviceToken.deleteMany({ token: { $in: stale } });
@@ -112,8 +132,16 @@ export const notifyMerchant = (
 ): Promise<void> =>
   pushToDevices({ merchantIds: [merchantId] }, message, label);
 
+/** Pushes to one customer's devices. Never throws (see pushToDevices). */
+export const notifyCustomer = (customerId: string, message: PushMessage, label: string): Promise<void> =>
+  pushToDevices({ customerIds: [customerId] }, message, label);
+
+/** Pushes to one driver's devices. Never throws (see pushToDevices). */
+export const notifyDriver = (driverId: string, message: PushMessage, label: string): Promise<void> =>
+  pushToDevices({ driverIds: [driverId] }, message, label);
+
 /**
- * Stores a device token on the signed-in admin/merchant (de-duped, capped).
+ * Stores a device token on the signed-in admin, merchant or driver (de-duped, capped).
  *
  * A token is unique, so a device that signs in as someone else moves to them
  * instead of alerting both. Re-saving refreshes it to newest, and anything
@@ -122,18 +150,30 @@ export const notifyMerchant = (
 export const saveDeviceToken = async (
   owner: TokenOwner,
   token: string,
+  device: { deviceId?: string; platform?: string } = {},
 ): Promise<void> => {
   const column = ownerColumn(owner);
-  const other = owner.kind === "admin" ? "merchantId" : "adminId";
+  const others = Object.values(OWNER_COLUMNS).filter((c) => c !== column);
 
   await DeviceToken.updateOne(
     { token },
     {
-      $set: { [column]: owner.id, [other]: null, createdAt: new Date() },
+      $set: {
+        [column]: owner.id,
+        ...Object.fromEntries(others.map((c) => [c, null])),
+        deviceId: device.deviceId ?? null,
+        platform: device.platform ?? null,
+        createdAt: new Date(),
+      },
       $setOnInsert: { _id: randomUUID() },
     },
     { upsert: true },
   );
+
+  // A refreshed token replaces this device's old one, so a phone never holds two for one account.
+  if (device.deviceId) {
+    await DeviceToken.deleteMany({ [column]: owner.id, deviceId: device.deviceId, token: { $ne: token } });
+  }
 
   const overflow = await DeviceToken.find({ [column]: owner.id }, { _id: 1 })
     .sort({ createdAt: -1, _id: 1 })

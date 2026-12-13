@@ -22,7 +22,7 @@ export const createPartnerRouter = (
   controller: ReturnType<typeof createPartnerController>,
   role: Role,
   /** Farmers mount their own `/auth/phone`, which matches on the unique phone column. */
-  { phoneLogin = true }: { phoneLogin?: boolean } = {},
+  { phoneLogin = true, passwordReset = false }: { phoneLogin?: boolean; passwordReset?: boolean } = {},
 ): Router => {
   const router = express.Router();
 
@@ -31,6 +31,11 @@ export const createPartnerRouter = (
   router.post("/login", controller.login);
   router.post("/auth/google", controller.loginWithGoogle);
   if (phoneLogin) router.post("/auth/phone", controller.loginWithPhone);
+  // Emailed code, then a new password. Only for kinds whose app has the screens for it.
+  if (passwordReset) {
+    router.post("/password/forgot", controller.forgotPassword);
+    router.post("/password/reset", controller.resetPassword);
+  }
 
   // The partner's own held profile
   router.get("/me", protect, authorize(role), controller.getProfile);

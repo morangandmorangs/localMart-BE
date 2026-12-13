@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
 
+import { resendConfigured } from "../config/resend";
 import { cloudinaryConfigured } from "../config/cloudinaryConfig";
 import { uploadBuffer } from "../config/helperUpload";
 import logger from "../utils/logger";
@@ -17,6 +18,14 @@ import {
   toPartnerProfile,
   validateSubmissions,
 } from "../services/partner.service";
+import {
+  RESET_CODE_TTL_MS,
+  checkResetCode,
+  generateResetCode,
+  hashResetCode,
+  resetSentTooRecently,
+  sendResetCodeEmail,
+} from "../services/passwordReset.service";
 import { hashPassword, matchPassword } from "../utils/password";
 import {
   AUTH_PROVIDERS,
@@ -331,6 +340,97 @@ export const createPartnerController = (
         token,
       },
     });
+  }),
+
+  /**
+   * @desc    Email a six-digit password-reset code
+   * @route   POST /password/forgot
+   * @access  Public
+   *
+   * Always answers the same, whether or not the email has an account, so it
+   * can't be used to find out who is registered. A code sent less than a
+   * minute ago isn't replaced or re-sent.
+   */
+  forgotPassword: asyncHandler(async (req: Request, res: Response) => {
+    const email = String(req.body.email ?? "").toLowerCase().trim();
+    if (!EMAIL_PATTERN.test(email)) {
+      throw ErrorResponse.validation("Please add a valid email");
+    }
+
+    // Checked before the lookup, so a 503 doesn't tell which emails have accounts.
+    if (!resendConfigured()) {
+      throw ErrorResponse.unavailable("Password reset by email isn't set up yet. Ask Local Mart support.");
+    }
+
+    const partner = await repo.findByEmail(email, true);
+    if (partner?.isActive && !resetSentTooRecently(partner.passwordReset)) {
+      const code = generateResetCode();
+      const now = new Date();
+      await repo.update(partner.id, {
+        passwordReset: {
+          hash: hashResetCode(partner.id, code),
+          expiresAt: new Date(now.getTime() + RESET_CODE_TTL_MS),
+          attempts: 0,
+          sentAt: now,
+        },
+      });
+      try {
+        await sendResetCodeEmail(email, partner.name, code);
+      } catch (error) {
+        // Say so here, not in the reply: a failure only for real accounts would give them away.
+        // Clearing the code lets the next ask go out without waiting out the minute.
+        await repo.update(partner.id, { passwordReset: null });
+        logger.error(`${label} password reset email failed for ${email}: ${(error as Error).message}`);
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "If that email has an account, we've sent a code to it",
+    });
+  }),
+
+  /**
+   * @desc    Set a new password with the emailed code
+   * @route   POST /password/reset
+   * @access  Public
+   */
+  resetPassword: asyncHandler(async (req: Request, res: Response) => {
+    const { code, newPassword } = req.body;
+    const email = String(req.body.email ?? "").toLowerCase().trim();
+
+    if (!email || !code || !newPassword) {
+      throw ErrorResponse.validation("Email, code and new password are required");
+    }
+    if (String(newPassword).length < 6) {
+      throw ErrorResponse.validation("Password must be at least 6 characters");
+    }
+
+    const partner = await repo.findByEmail(email, true);
+    const check = partner?.isActive
+      ? checkResetCode(partner.id, String(code).trim(), partner.passwordReset)
+      : "none";
+
+    if (!partner || check === "none" || check === "wrong") {
+      if (partner && check === "wrong" && partner.passwordReset) {
+        await repo.update(partner.id, {
+          passwordReset: { ...partner.passwordReset, attempts: partner.passwordReset.attempts + 1 },
+        });
+      }
+      throw ErrorResponse.validation("That code isn't right. Check it and try again.");
+    }
+    if (check === "expired" || check === "locked") {
+      throw ErrorResponse.validation("That code has expired. Ask for a new one.");
+    }
+
+    // The code is single-use: it goes in the same write as the new password.
+    await repo.update(partner.id, {
+      password: await hashPassword(String(newPassword)),
+      passwordReset: null,
+    });
+    logger.info(`${label} password reset: ${email}`);
+
+    res.status(200).json({ success: true, message: "Password changed. Sign in with the new one." });
   }),
 
   /**

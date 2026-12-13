@@ -32,6 +32,16 @@ export const webhookEventSchema = z.object({
         }),
       })
       .optional(),
+    refund: z
+      .object({
+        entity: z.object({
+          id: z.string(),
+          payment_id: z.string().nullish(),
+          receipt: z.string().nullish(),
+          status: z.string().nullish(),
+        }),
+      })
+      .optional(),
   }),
 });
 

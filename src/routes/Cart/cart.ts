@@ -6,6 +6,7 @@ import {
   clearCart,
   getCart,
   removeCartItem,
+  syncCart,
   updateCartItem,
 } from "../../controllers/cart.controller";
 import { authorize, protect } from "../../middleware/authmiddleware";
@@ -17,6 +18,7 @@ const router = express.Router();
 router.use(protect, authorize(ROLES.CUSTOMER));
 
 router.get("/", getCart);
+router.put("/", syncCart);
 router.delete("/", clearCart);
 router.post("/items", addCartItem);
 router.patch("/items/:itemId", updateCartItem);

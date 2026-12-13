@@ -1,3 +1,4 @@
+import { merchantDisplayName } from "../utils/merchantName";
 import type { ProductWithVariants } from "./product.service";
 import { LOCAL_MART_SELLER } from "../types/catalog.types";
 
@@ -59,7 +60,7 @@ const listingOffer = (product: ProductWithVariants, listing: LiveListing): Offer
   return {
     seller: {
       id: listing.merchant.id,
-      name: listing.merchant.shopName ?? listing.merchant.name,
+      name: merchantDisplayName(listing.merchant),
       ...(listing.merchant.area ? { area: listing.merchant.area } : {}),
       isOpen: listing.merchant.isOpen,
     },

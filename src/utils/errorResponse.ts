@@ -32,6 +32,17 @@ export const ERROR_CODES = {
   /** A payment callback or webhook whose signature does not match. */
   PAYMENT_INVALID: "PAYMENT_INVALID",
 
+  // Delivery
+  /** The delivery address has no pinned location, and the shop/driver routing needs one. */
+  ADDRESS_NOT_PINNED: "ADDRESS_NOT_PINNED",
+
+  // Refunds
+  /** A refund that the payment's state or amount does not allow. */
+  REFUND_NOT_ALLOWED: "REFUND_NOT_ALLOWED",
+
+  // Abuse protection
+  RATE_LIMITED: "RATE_LIMITED",
+
   // Upstream
   FIREBASE_UNAVAILABLE: "FIREBASE_UNAVAILABLE",
   /** A dependency (payment provider, warehouse key) is not configured or not reachable. */

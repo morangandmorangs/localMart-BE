@@ -10,7 +10,7 @@ import {
   PAYMENT_STATUS,
   PaymentStatus,
 } from "../types/payment.types";
-import ErrorResponse from "../utils/errorResponse";
+import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import logger from "../utils/logger";
 import { toRupees } from "../utils/money";
 import type { CheckoutInput } from "../validators/cart.validator";
@@ -332,6 +332,16 @@ export const checkout = async (
     findCustomerAddress(customerId, input.addressId),
   ]);
   if (!address) throw ErrorResponse.validation("That address doesn't belong to this account");
+  // A typed address is not a place: the driver's trip and the nearest-shop choice need the pinned door. With
+  // REQUIRE_PINNED_ADDRESS=true (recommended in production) an unpinned address can't be checked out; the app
+  // asks the customer to pin it. Left off, the order still goes ahead with the typed address only.
+  if (process.env.REQUIRE_PINNED_ADDRESS === "true" && !address.location) {
+    throw new ErrorResponse(
+      "Pin your delivery location on the map so the delivery partner can find your door.",
+      409,
+      ERROR_CODES.ADDRESS_NOT_PINNED,
+    );
+  }
   if (lines.length === 0) throw ErrorResponse.validation("Your cart is empty");
 
   const blocked = lines.filter((l) => l.problem);
@@ -434,11 +444,19 @@ export const cancelCheckout = async (
  * Releases checkouts nobody paid for in time. Each in its own transaction,
  * so one lapsed checkout that fails to release never holds up the rest.
  */
-export const releaseExpiredCheckouts = async (now = new Date()): Promise<number> => {
+export const releaseExpiredCheckouts = async (
+  now = new Date(),
+  /**
+   * Asked before each release; false skips that checkout this time. The payment sweeper uses it to check with
+   * Razorpay first, so a checkout that was in fact paid is never released.
+   */
+  canRelease: (paymentId: string) => Promise<boolean> = async () => true,
+): Promise<number> => {
   const due = await findExpiredPaymentIds(now, SWEEP_BATCH);
 
   let released = 0;
   for (const id of due) {
+    if (!(await canRelease(id))) continue;
     const done = await transaction((tx) =>
       releaseCheckout(tx, id, PAYMENT_STATUS.EXPIRED),
     );

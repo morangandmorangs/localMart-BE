@@ -26,12 +26,6 @@ export const UNPAID_STATUSES: OrderStatus[] = [
   ORDER_STATUS.CANCELLED,
 ];
 
-/** The only moves a merchant can make. Later stages belong to the driver. */
-export const MERCHANT_TRANSITIONS: Partial<Record<OrderStatus, OrderStatus[]>> = {
-  [ORDER_STATUS.PLACED]: [ORDER_STATUS.ACCEPTED, ORDER_STATUS.REJECTED],
-  [ORDER_STATUS.ACCEPTED]: [ORDER_STATUS.PACKING],
-  [ORDER_STATUS.PACKING]: [ORDER_STATUS.READY],
-};
 
 /** The statuses a driver is actively carrying (accepted, or picked up). */
 export const DRIVER_ACTIVE_STATUSES: OrderStatus[] = [

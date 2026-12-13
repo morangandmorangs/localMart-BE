@@ -1,3 +1,4 @@
+import { merchantDisplayName } from "../utils/merchantName";
 import type { QueryFilter } from "mongoose";
 
 import Counter from "../models/Counter";
@@ -116,7 +117,12 @@ export const createOrders = async (orders: NewOrder[], db?: Db): Promise<OrderWi
   if (orders.length === 0) return [];
   const numbers = await nextOrderNumbers(orders.length);
   const docs = await Order.create(
-    orders.map((o, i) => ({ ...o, number: numbers[i] })),
+    // An order created already `placed` reached the shop now; a checkout order is stamped when it is paid.
+    orders.map((o, i) => ({
+      ...o,
+      number: numbers[i],
+      placedAt: o.status === undefined || o.status === ORDER_STATUS.PLACED ? new Date() : null,
+    })),
     { session: db, ordered: true },
   );
   return withOrderDetails(
@@ -159,7 +165,7 @@ export const moveOrdersOfPayment = async (
   to: OrderStatus,
   db?: Db,
 ): Promise<number> =>
-  (await Order.updateMany({ paymentId, status: from }, { $set: { status: to } }, { session: db }))
+  (await Order.updateMany({ paymentId, status: from }, { $set: { status: to, ...(to === ORDER_STATUS.PLACED ? { placedAt: new Date() } : {}) } }, { session: db }))
     .matchedCount;
 
 export const findOrdersOfPayment = (paymentId: string, db?: Db): Promise<OrderWithDetails[]> =>
@@ -201,6 +207,8 @@ export interface OrderDto {
   createdAt: Date;
   readyAt?: Date;
   deliveredAt?: Date;
+  /** After a rejection or cancellation of a paid order: pending, processed or failed. Absent otherwise. */
+  refundStatus?: string;
 }
 
 /** An order with its lines, and the relations the caller chose to include. */
@@ -236,7 +244,7 @@ export const toOrderDto = (order: OrderWithItems): OrderDto => ({
     ? {
         merchant: {
           id: order.merchant.id,
-          name: order.merchant.shopName ?? order.merchant.name,
+          name: merchantDisplayName(order.merchant),
           area: order.merchant.area ?? undefined,
         },
       }
@@ -257,4 +265,5 @@ export const toOrderDto = (order: OrderWithItems): OrderDto => ({
   createdAt: order.createdAt,
   readyAt: order.readyAt ?? undefined,
   deliveredAt: order.deliveredAt ?? undefined,
+  refundStatus: order.refundStatus ?? undefined,
 });

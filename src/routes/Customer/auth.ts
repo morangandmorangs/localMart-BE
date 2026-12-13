@@ -10,6 +10,13 @@ import {
   pinAddress,
   updateCustomerProfile,
 } from "../../controllers/customer.controller";
+import { getNotifications, readNotifications } from "../../controllers/customerNotices.controller";
+import {
+  favouriteShop,
+  findShops,
+  getFavourites,
+  unfavouriteShop,
+} from "../../controllers/shops.controller";
 import { authorize, protect } from "../../middleware/authmiddleware";
 import { ROLES } from "../../types/auth.types";
 
@@ -43,5 +50,15 @@ router.patch(
   authorize(ROLES.CUSTOMER),
   pinAddress,
 );
+
+// Shops: look them up, and mark favourites (orders go to a favourite first)
+router.get("/shops", protect, authorize(ROLES.CUSTOMER), findShops);
+router.get("/me/favourites", protect, authorize(ROLES.CUSTOMER), getFavourites);
+router.put("/me/favourites/:merchantId", protect, authorize(ROLES.CUSTOMER), favouriteShop);
+router.delete("/me/favourites/:merchantId", protect, authorize(ROLES.CUSTOMER), unfavouriteShop);
+
+// What the customer was told about their orders
+router.get("/me/notifications", protect, authorize(ROLES.CUSTOMER), getNotifications);
+router.post("/me/notifications/read", protect, authorize(ROLES.CUSTOMER), readNotifications);
 
 export default router;

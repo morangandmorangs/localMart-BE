@@ -8,10 +8,12 @@ import { ERROR_CODES, ErrorCode } from "../utils/errorResponse";
 import { generateToken } from "../utils/jwt";
 import { matchPassword } from "../utils/password";
 import { verifyFirebaseIdToken } from "./firebase.service";
+import type { PasswordReset } from "./passwordReset.service";
 import {
   PROFILE_STATUS,
   ProfileStatus,
   Role,
+  devSkipsApproval,
   isProfileActive,
 } from "../types/auth.types";
 
@@ -43,6 +45,8 @@ export interface PartnerRow {
   reviewedAt: Date | null;
   isActive: boolean;
   lastLoginAt: Date | null;
+  /** Read only with `withPassword`, like the hash. */
+  passwordReset?: PasswordReset | null;
   createdAt: Date;
   /** Merchants only. */
   businessTypes?: string[];
@@ -74,8 +78,8 @@ type PartnerModel = Model<Doc<PartnerRow>>;
 const repoFor = (partners: PartnerModel): PartnerRepo => {
   const findOne = async (filter: QueryFilter<Doc<PartnerRow>>, withPassword = false) => {
     const query = partners.findOne(filter);
-    // The password hash is left out of every read unless asked for.
-    if (withPassword) query.select("+password");
+    // The password hash and reset code are left out of every read unless asked for.
+    if (withPassword) query.select("+password +passwordReset");
     const doc = await query.lean<Doc<PartnerRow>>();
     return doc && toRow(doc);
   };
@@ -132,7 +136,7 @@ export interface PartnerProfile {
 
 /** An active account whose profile has been approved may trade. */
 export const canOperate = (partner: PartnerRow): boolean =>
-  partner.isActive && isProfileActive(partner.profileStatus as ProfileStatus);
+  partner.isActive && (devSkipsApproval() || isProfileActive(partner.profileStatus as ProfileStatus));
 
 export const readDocuments = (partner: PartnerRow): PartnerDocument[] =>
   Array.isArray(partner.documents)
