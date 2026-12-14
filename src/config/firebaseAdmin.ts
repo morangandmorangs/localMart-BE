@@ -16,7 +16,8 @@ dotenv.config();
  *  2. FIREBASE_SERVICE_ACCOUNT_PATH — a path to the service account JSON
  *     downloaded from the Firebase console, resolved against the backend root.
  *
- * Returns null when neither is configured.
+ * Returns null when neither is configured (initFirebaseAdmin then tries the
+ * platform's own identity, see below).
  */
 const resolveServiceAccount = (): admin.ServiceAccount | null => {
   const { FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY } =
@@ -64,11 +65,27 @@ export const initFirebaseAdmin = (): admin.app.App | null => {
   try {
     const serviceAccount = resolveServiceAccount();
 
+    // On Cloud Run the service's own identity needs no key: with only
+    // FIREBASE_PROJECT_ID set, Application Default Credentials are used. The
+    // identity needs the Firebase Authentication Admin and Firebase Cloud
+    // Messaging Admin roles on that project.
+    if (!serviceAccount && process.env.FIREBASE_PROJECT_ID) {
+      const projectId = process.env.FIREBASE_PROJECT_ID;
+      const app = admin.initializeApp({
+        credential: admin.credential.applicationDefault(),
+        projectId,
+      });
+      logger.info(
+        `Firebase Admin initialized for project ${projectId} with application default credentials 🔥`,
+      );
+      return app;
+    }
+
     if (!serviceAccount) {
       logger.warn(
         "Firebase Admin not initialized: set FIREBASE_PROJECT_ID / " +
           "FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY, or " +
-          "FIREBASE_SERVICE_ACCOUNT_PATH.",
+          "FIREBASE_SERVICE_ACCOUNT_PATH, or just FIREBASE_PROJECT_ID on Cloud Run.",
       );
       return null;
     }

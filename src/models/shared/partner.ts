@@ -25,6 +25,8 @@ export interface PartnerFields {
   reviewedAt: Date | null;
   isActive: boolean;
   lastLoginAt: Date | null;
+  /** The outstanding password-reset code, hashed. Left out of reads like `password`. */
+  passwordReset?: { hash: string; expiresAt: Date; attempts: number; sentAt: Date } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -51,6 +53,19 @@ export const partnerFields = {
   reviewedAt: date,
   isActive: { type: Boolean, default: true },
   lastLoginAt: date,
+  passwordReset: {
+    type: new Schema(
+      {
+        hash: { type: String, required: true },
+        expiresAt: { type: Date, required: true },
+        attempts: { type: Number, default: 0 },
+        sentAt: { type: Date, required: true },
+      },
+      { _id: false },
+    ),
+    default: null,
+    select: false,
+  },
 };
 
 export const partnerIndexes = (schema: Schema): void => {

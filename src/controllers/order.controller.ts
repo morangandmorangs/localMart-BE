@@ -1,3 +1,4 @@
+import { merchantDisplayName } from "../utils/merchantName";
 import { Response } from "express";
 import asyncHandler from "express-async-handler";
 
@@ -119,7 +120,7 @@ export const createOrder = asyncHandler(
     ).lean<{ name: string; shopName: string | null }[]>();
     if (closed.length > 0) {
       throw new ErrorResponse(
-        `${closed.map((m) => m.shopName ?? m.name).join(", ")} is not taking orders right now`,
+        `${closed.map((m) => merchantDisplayName(m)).join(", ")} is not taking orders right now`,
         409,
         ERROR_CODES.VALIDATION_FAILED,
       );

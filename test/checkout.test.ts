@@ -46,6 +46,13 @@ beforeEach(async () => {
     amount: amountPaise,
     currency: "INR",
   }));
+  // A late payment is refunded automatically; Razorpay answers "pending" until the bank finishes.
+  mock.method(razorpay, "createRefund", async ({ providerPaymentId, amountPaise }: { providerPaymentId: string; amountPaise: number }) => ({
+    id: `rfnd_Test${++orderSeq}`,
+    payment_id: providerPaymentId,
+    amount: amountPaise,
+    status: "pending",
+  }));
 });
 
 const sign = (secret: string, payload: string) =>

@@ -35,6 +35,10 @@ export interface IPayment {
    */
   idempotencyKey: string | null;
   paidAt: Date | null;
+  /** Paise returned to the customer so far (processed refunds only). */
+  refundedPaise: number;
+  /** When we last asked Razorpay whether this open checkout was paid; spaces those checks out. */
+  reconciledAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -57,6 +61,8 @@ const PaymentSchema = new Schema<Doc<IPayment>>(
     failureReason: text,
     idempotencyKey: text,
     paidAt: date,
+    refundedPaise: { type: Number, default: 0, min: 0 },
+    reconciledAt: date,
   },
   options,
 );

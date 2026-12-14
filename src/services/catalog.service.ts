@@ -1,3 +1,4 @@
+import { merchantDisplayName } from "../utils/merchantName";
 import { transaction } from "../models/db";
 import { JwtPayload } from "../types/auth.types";
 import {
@@ -238,7 +239,7 @@ const toProposalDto = (product: ProposalRow): ProposalDto => ({
     ? {
         proposedBy: {
           id: product.merchant.id,
-          name: product.merchant.shopName ?? product.merchant.name,
+          name: merchantDisplayName(product.merchant),
         },
       }
     : {}),

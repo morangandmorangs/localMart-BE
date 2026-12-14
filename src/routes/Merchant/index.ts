@@ -5,6 +5,7 @@ import {
   listShopOrders,
   requireShopPhotoHours,
   saveShopPhoto,
+  setShopLocation,
   setShopOpen,
   updateShopOrderStatus,
 } from "../../controllers/merchantOps.controller";
@@ -13,10 +14,12 @@ import {
   protect,
   requireApprovedProfile,
 } from "../../middleware/authmiddleware";
+import { walletFor } from "../../controllers/wallet.controller";
+import { WALLET_OWNER } from "../../types/wallet.types";
 import { createPartnerRouter } from "../partnerRoutes";
 import { ROLES } from "../../types/auth.types";
 
-const router = createPartnerRouter(merchantController, ROLES.MERCHANT);
+const router = createPartnerRouter(merchantController, ROLES.MERCHANT, { passwordReset: true });
 
 // The shop's name and open switch are readable while the profile is held, so
 // the app can show where the merchant stands; everything that trades is not.
@@ -31,6 +34,8 @@ router.post(
   shopPhotoUpload.single("photo"),
   saveShopPhoto,
 );
+router.put("/me/shop/location", ...approvedMerchant, setShopLocation);
+router.get("/me/wallet", ...approvedMerchant, walletFor(WALLET_OWNER.MERCHANT));
 router.get("/me/orders", ...approvedMerchant, listShopOrders);
 router.patch("/me/orders/:id/status", ...approvedMerchant, updateShopOrderStatus);
 

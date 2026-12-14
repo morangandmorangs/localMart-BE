@@ -8,6 +8,11 @@ import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import { Doc, toRow } from "../models/db";
 import Merchant, { type IMerchant } from "../models/Merchant";
 import Order, { type IOrder } from "../models/Order";
+import { tellOrder } from "../services/customerNotice.service";
+import { assertTransition } from "../services/orderTransitions";
+import { offerOrder } from "../services/dispatch.service";
+import { refundOrder } from "../services/refund.service";
+import { REFUND_REASON } from "../types/payment.types";
 import { findOrdersWithDetails, findOrderWithDetails, toOrderDto } from "../services/order.service";
 import {
   isShopPhotoTime,
@@ -18,7 +23,6 @@ import {
 import { checkFix } from "../utils/geo";
 import { AuthedRequest } from "../types/auth.types";
 import {
-  MERCHANT_TRANSITIONS,
   ORDER_STATUS,
   OrderStatus,
   UNPAID_STATUSES,
@@ -70,13 +74,8 @@ export const updateShopOrderStatus = asyncHandler(
     }
 
     const current = order.status as OrderStatus;
-    if (!next || !MERCHANT_TRANSITIONS[current]?.includes(next)) {
-      throw new ErrorResponse(
-        `Cannot move an order from ${current} to ${next ?? "nothing"}`,
-        409,
-        ERROR_CODES.VALIDATION_FAILED,
-      );
-    }
+    // The one table of moves (orderTransitions.ts): who may take an order from here to there.
+    assertTransition(current, next, "merchant", id);
 
     // Guarded on the status we just read, so two taps (or two devices) can't
     // both apply the same move.
@@ -86,6 +85,7 @@ export const updateShopOrderStatus = asyncHandler(
         $set: {
           status: next,
           ...(next === ORDER_STATUS.READY ? { readyAt: new Date() } : {}),
+          ...(next === ORDER_STATUS.ACCEPTED ? { acceptedAt: new Date() } : {}),
         },
       },
     );
@@ -102,6 +102,15 @@ export const updateShopOrderStatus = asyncHandler(
       throw ErrorResponse.notFound("Order not found");
     }
     logger.info(`Order ${order.number}: ${current} -> ${next} (merchant ${merchantId})`);
+
+    const event = { accepted: "order.accepted", packing: "order.packing", ready: "order.ready", rejected: "order.rejected" }[next as string];
+    if (event) void tellOrder(updated.customerId, updated.id, updated.number, event);
+
+    // Ready for pickup: offer it to the nearest online driver (after the reply is decided; never fails it).
+    if (next === ORDER_STATUS.READY) void offerOrder(id);
+
+    // A shop that turns down a paid order sends the money back (refund.service decides if it was paid online).
+    if (next === ORDER_STATUS.REJECTED) void refundOrder(id, REFUND_REASON.MERCHANT_REJECTED);
 
     res.status(200).json({
       success: true,
@@ -174,6 +183,8 @@ export const saveShopPhoto = asyncHandler(async (req: AuthedRequest, res: Respon
       $set: {
         location: fix.point,
         locationAccuracyM: fix.accuracyM,
+        locationSource: "photo",
+        locationVerified: true,
         shopPhotoUrl: photo.url,
         shopPhotoPublicId: photo.publicId,
         shopPhotoTakenAt: new Date(),
@@ -214,3 +225,44 @@ export const setShopOpen = asyncHandler(
     res.status(200).json({ success: true, data: { isOpen: m.isOpen } });
   },
 );
+
+/** A pin placed by the shop itself (GPS or map): looser than the shop photo's fix. */
+const SELF_PIN_MAX_ACCURACY_M = 100;
+
+/**
+ * @desc    Set the shop's location without the photo: from the phone's GPS, or a pin placed on a map
+ * @route   PUT /api/merchants/me/shop/location   { source: "gps" | "map", lat, lng, accuracy?, mocked? }
+ * @access  Approved Merchant
+ *
+ * Saves the position so the shop can take part in nearest-shop routing, and marks it unverified (`locationSource`
+ * gps or map). The shop photo, or an administrator, makes it verified. This never changes the shop's approval or
+ * its opening hours, and a mock-location fix or a point outside India is refused.
+ */
+export const setShopLocation = asyncHandler(async (req: AuthedRequest, res: Response) => {
+  const source = req.body?.source === "map" ? "map" : req.body?.source === "gps" ? "gps" : null;
+  if (!source) throw ErrorResponse.validation('source must be "gps" or "map"');
+
+  // A GPS fix has to be precise and honest; a map pin is the shop owner's own word, checked only for sanity.
+  const fix =
+    source === "gps"
+      ? checkFix(req.body, SELF_PIN_MAX_ACCURACY_M)
+      : checkFix({ ...req.body, accuracy: req.body?.accuracy ?? 0, mocked: false }, Number.MAX_SAFE_INTEGER);
+  if ("error" in fix) throw ErrorResponse.validation(fix.error);
+
+  const merchantId = String(req.auth?.id);
+  const m = await Merchant.findOneAndUpdate(
+    { _id: merchantId },
+    {
+      $set: {
+        location: fix.point,
+        locationAccuracyM: source === "gps" ? fix.accuracyM : null,
+        locationSource: source,
+        locationVerified: false,
+      },
+    },
+    { returnDocument: "after" },
+  ).lean<Doc<IMerchant>>();
+  if (!m) throw ErrorResponse.notFound("Merchant not found");
+  logger.info(`Shop location set by merchant ${merchantId} (${source})`, { event: "shop.location_set", merchantId, source });
+  res.status(200).json({ success: true, message: "Shop location saved", data: toShopDto(toRow(m)) });
+});

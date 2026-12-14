@@ -27,7 +27,7 @@ import { Offer, Terms, offerStock, offersOf } from "./offer.service";
  */
 
 /** A shop whose listings shoppers may buy from: active and approved. */
-const SELLING_MERCHANT = {
+export const SELLING_MERCHANT = {
   isActive: true,
   profileStatus: PROFILE_STATUS.APPROVED,
 } satisfies QueryFilter<Doc<IMerchant>>;

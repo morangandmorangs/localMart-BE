@@ -32,6 +32,8 @@ const corsOptions: CorsOptions = {
     "Authorization",
     "Cache-Control",
     "X-Forwarded-For",
+    // Checkout sends one per attempt, so a retried tap returns the same checkout.
+    "Idempotency-Key",
   ],
 };
 

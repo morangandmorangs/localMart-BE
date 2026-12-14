@@ -3,6 +3,7 @@ import Cart from "../models/Cart";
 import CartItem from "../models/CartItem";
 import Customer, { type ICustomer } from "../models/Customer";
 import { Doc, toRow, transaction } from "../models/db";
+import FavouriteShop from "../models/FavouriteShop";
 import Order from "../models/Order";
 import { ORDER_STATUS, UNPAID_STATUSES } from "../types/order.types";
 import ErrorResponse from "../utils/errorResponse";
@@ -115,6 +116,7 @@ export const deleteCustomerAccount = async (customerId: string): Promise<string>
       await Cart.deleteOne({ _id: cart._id }, { session: tx });
     }
     await Address.deleteMany({ customerId }, { session: tx });
+    await FavouriteShop.deleteMany({ customerId }, { session: tx });
     await Customer.deleteOne({ _id: customerId }, { session: tx });
 
     return customer.firebaseUid;

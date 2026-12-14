@@ -1,7 +1,7 @@
 import { Db, toRow, transaction } from "../models/db";
 import Payment from "../models/Payment";
 import { ORDER_STATUS } from "../types/order.types";
-import { PAYMENT_STATUS, PaymentStatus } from "../types/payment.types";
+import { PAYMENT_STATUS, PaymentStatus, REFUND_REASON } from "../types/payment.types";
 import ErrorResponse, { ERROR_CODES } from "../utils/errorResponse";
 import logger from "../utils/logger";
 import { toRupees } from "../utils/money";
@@ -10,6 +10,8 @@ import {
   webhookEventSchema,
 } from "../validators/payment.validator";
 import { removeBoughtLines } from "./cart.service";
+import { tellOrder } from "./customerNotice.service";
+import { handleRefundWebhook, requestRefund } from "./refund.service";
 import { CheckoutDto, findCustomerPaymentRef, loadCheckout } from "./checkout.service";
 import { notifyAdmins, notifyNewOrder } from "./notification.service";
 import { findItemsOfPayment, findOrdersOfPayment, moveOrdersOfPayment } from "./order.service";
@@ -79,7 +81,7 @@ type Outcome = "placed" | "refund_due" | "unchanged";
  * stock has already gone back, so the payment is marked `refund_due` and the
  * admins are told to refund it.
  */
-const confirmPayment = async (
+export const confirmPayment = async (
   providerOrderId: string,
   providerPaymentId: string,
 ): Promise<void> => {
@@ -112,7 +114,10 @@ const confirmPayment = async (
   // Pushes go after the commit and never fail the payment.
   if (outcome === "placed") {
     const orders = await findOrdersOfPayment(payment.id);
-    for (const order of orders) void notifyNewOrder(order);
+    for (const order of orders) {
+      void notifyNewOrder(order);
+      void tellOrder(order.customerId, order.id, order.number, "order.payment_confirmed");
+    }
     logger.info(`Payment ${payment.id} paid (${providerPaymentId}): ${orders.length} order(s) placed`);
   }
 
@@ -121,10 +126,14 @@ const confirmPayment = async (
     void notifyAdmins(
       {
         title: "Refund needed",
-        body: `₹${toRupees(payment.amountPaise)} was paid after its checkout lapsed. Refund ${providerPaymentId} in Razorpay.`,
+        body: `₹${toRupees(payment.amountPaise)} was paid after its checkout lapsed. A refund has been started automatically.`,
         data: { type: "payment.refund_due", paymentId: payment.id },
       },
       `Payment ${payment.id}`,
+    );
+    // The stock is gone, so the money goes straight back. Failures are kept on the refund and retried.
+    await requestRefund({ paymentId: payment.id, reason: REFUND_REASON.PAID_AFTER_EXPIRY }).catch((err) =>
+      logger.error(`Refund for late payment ${payment.id} could not be requested`, { event: "refund.request_failed", error: err }),
     );
   }
 };
@@ -189,6 +198,12 @@ export const handleRazorpayWebhook = async (
   }
 
   const { event, payload } = webhookEventSchema.parse(JSON.parse(rawBody.toString("utf8")));
+  // Refund events are about a refund we made (or someone made in the dashboard), not a checkout.
+  if (event.startsWith("refund.") && payload.refund?.entity) {
+    await handleRefundWebhook(event, payload.refund.entity);
+    return;
+  }
+
   const entity = payload.payment?.entity;
   // Not about one of our checkouts.
   if (!entity?.order_id) return;

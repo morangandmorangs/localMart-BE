@@ -14,6 +14,7 @@ import {
   PROFILE_STATUS,
   ROLES,
   Role,
+  devSkipsApproval,
 } from "../types/auth.types";
 
 type ActiveFlag = { isActive: boolean };
@@ -127,7 +128,7 @@ export const requireApprovedProfile = asyncHandler(
       throw ErrorResponse.unauthorized("Account no longer exists");
     }
 
-    if (partner.profileStatus !== PROFILE_STATUS.APPROVED) {
+    if (partner.profileStatus !== PROFILE_STATUS.APPROVED && !devSkipsApproval()) {
       throw ErrorResponse.onHold(
         `Your profile is ${partner.profileStatus}. Submit your documents and wait for approval before using this.`,
       );

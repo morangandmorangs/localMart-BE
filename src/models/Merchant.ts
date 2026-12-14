@@ -7,6 +7,8 @@ import type { GeoPoint } from "../types/geo.types";
 
 export interface IMerchant extends PartnerFields {
   shopName: string | null;
+  /** The registered business name, if the shop has one. Public name fallback after `shopName`. */
+  businessName: string | null;
   /**
    * One or more of: vegetable-vendor | meat-fish-shop | restaurant |
    * grocery-store | pharmacy | general-store. Chosen at signup; decides what
@@ -23,6 +25,13 @@ export interface IMerchant extends PartnerFields {
    */
   location: GeoPoint | null;
   locationAccuracyM: number | null;
+  /**
+   * How the location was set: photo (taken at the shop, with GPS), gps (the phone's fix), map (a pin placed on
+   * a map) or admin (entered by an administrator). Separate from the shop's approval and its opening hours.
+   */
+  locationSource: string | null;
+  /** True for a photo or admin-entered location; a gps or map pin from the shop itself is not yet verified. */
+  locationVerified: boolean;
   shopPhotoUrl: string | null;
   /** Cloudinary id, to delete the old photo when a new one is taken. */
   shopPhotoPublicId: string | null;
@@ -33,11 +42,14 @@ const MerchantSchema = new Schema<Doc<IMerchant>>(
   {
     ...partnerFields,
     shopName: text,
+    businessName: text,
     businessTypes: { type: [String], default: ["general-store"] },
     area: text,
     isOpen: { type: Boolean, default: true },
     location: geoPoint,
     locationAccuracyM: accuracy,
+    locationSource: text,
+    locationVerified: { type: Boolean, default: false },
     shopPhotoUrl: text,
     shopPhotoPublicId: text,
     shopPhotoTakenAt: date,
